@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>录制管理 · dy-record</title>
+<style>
+:root {
+  --bg: #0f1115; --panel: #171a20; --border: #262b34;
+  --text: #e6e8ec; --muted: #8a919f; --accent: #fe2c55;
+  --green: #2fbf71; --yellow: #f5a623; --radius: 8px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  min-height: 100vh; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+}
+.wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+
+header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.brand h1 { font-size: 16px; font-weight: 600; }
+a.back { color: var(--muted); text-decoration: none; font-size: 13px; }
+a.back:hover { color: var(--text); }
+
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
+.card h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; color: var(--muted); }
+
+form { display: flex; flex-direction: column; gap: 10px; }
+.row { display: flex; gap: 10px; }
+input {
+  flex: 1; min-width: 0; padding: 12px 14px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--text); font-size: 14px; outline: none; transition: border-color .15s;
+}
+input:focus { border-color: var(--accent); }
+input::placeholder { color: var(--muted); }
+button {
+  padding: 12px 20px; background: var(--accent); border: none; border-radius: var(--radius);
+  color: #fff; font-size: 14px; cursor: pointer; transition: opacity .15s; white-space: nowrap;
+}
+button:hover { opacity: .88; }
+button:disabled { opacity: .5; cursor: default; }
+select {
+  padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: var(--radius); color: var(--text); font-size: 13px; outline: none;
+  cursor: pointer; transition: border-color .15s;
+}
+select:focus { border-color: var(--accent); }
+.convert-opt { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.convert-opt select { flex: 1; }
+
+#msg { margin-top: 12px; font-size: 13px; min-height: 18px; color: var(--muted); }
+#msg.ok { color: var(--green); }
+#msg.error { color: #ff6b81; }
+
+.task { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 10px; background: var(--bg); }
+.status-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; }
+.status-dot.recording { background: var(--accent); animation: pulse 1s infinite; }
+.status-dot.reconnecting { background: var(--yellow); animation: pulse 1s infinite; }
+.status-dot.stopped { background: var(--muted); }
+.status-dot.error { background: var(--yellow); }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+.task-body { flex: 1; min-width: 0; }
+.task-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.task-meta .sep { margin: 0 6px; opacity: .5; }
+.task-file { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-all; }
+.task-file code { color: var(--green); }
+.task-file.part-item { margin-top: 2px; }
+.task-error { font-size: 12px; color: var(--yellow); margin-top: 6px; word-break: break-all; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; letter-spacing: .5px; margin-right: 8px; vertical-align: 1px; }
+.badge.recording { background: var(--accent); color: #fff; }
+.badge.reconnecting { background: var(--yellow); color: #000; }
+.badge.stopped { background: var(--border); color: var(--muted); }
+.badge.error { background: var(--yellow); color: #000; }
+.badge.waiting { background: var(--border); color: var(--muted); }
+button.stop { background: transparent; border: 1px solid var(--accent); color: var(--accent); padding: 6px 14px; font-size: 13px; flex-shrink: 0; margin-top: 2px; }
+.empty { color: var(--muted); font-size: 13px; text-align: center; padding: 30px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><span class="dot"></span><h1>录制管理</h1></div>
+  </header>
+
+  <div class="card">
+    <h2>开始录制</h2>
+    <form id="record-form" autocomplete="off">
+      <div class="row">
+        <input id="input" type="text" placeholder="粘贴直播间链接或房间号，回车开始录制" spellcheck="false">
+        <button type="submit" id="start-btn">开始录制</button>
+      </div>
+      <label class="convert-opt">
+        录完自动转
+        <select id="convert">
+          <option value="off">不转换（保留 FLV）</option>
+          <option value="mp4">转 MP4（无损，体积不变）</option>
+          <option value="h265">转 MP4 并压缩（H.265，明显变小）</option>
+        </select>
+      </label>
+    </form>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>监控开播 · 自动录播</h2>
+    <form id="monitor-form" autocomplete="off">
+      <div class="row">
+        <input id="monitor-input" type="text" placeholder="粘贴直播间链接或房间号，每 10 分钟检查一次，开播自动录制" spellcheck="false">
+        <button type="submit" id="monitor-btn">开始监控</button>
+      </div>
+    </form>
+    <div id="monitor-msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>监控列表</h2>
+    <div id="monitor-list"><div class="empty">暂无监控目标</div></div>
+  </div>
+
+  <div class="card">
+    <h2>录制任务</h2>
+    <div id="task-list"><div class="empty">暂无录制任务</div></div>
+  </div>
+</div>
+<script src="record.js"></script>
+</body>
+</html>

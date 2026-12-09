@@ -1,0 +1,10 @@
+# 敏感信息 / 本地数据（不提交）
+cookie.txt
+monitor.txt
+
+# 录播产物
+records/
+
+# Python 缓存
+__pycache__/
+*.pyc

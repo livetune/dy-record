@@ -1,0 +1,332 @@
+"""
+dy-record · 抖音直播录制服务
+独立的录制项目：取流 + 录制 + 开播监控（每 10 分钟检查一次，开播自动录播）
+用法：python server.py   （启动后访问 http://localhost:8001）
+"""
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+import requests
+
+from recorder import Recorder, StreamUnavailable
+from monitor import Monitor
+
+BASE_DIR = Path(__file__).parent
+COOKIE_FILE = BASE_DIR / "cookie.txt"
+
+app = FastAPI(title="dy-record 录制服务")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def load_cookie() -> str:
+    if not COOKIE_FILE.exists():
+        raise HTTPException(500, "未找到 cookie.txt，请先在项目目录创建并粘贴抖音 Cookie")
+    cookie = COOKIE_FILE.read_text(encoding="utf-8").strip()
+    if not cookie:
+        raise HTTPException(500, "cookie.txt 为空，请粘贴抖音 Cookie")
+    return cookie
+
+
+def fetch_room(room_id: str) -> dict:
+    cookie = load_cookie()
+    headers = {
+        "User-Agent": UA,
+        "Referer": "https://live.douyin.com/",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cookie": cookie,
+    }
+    params = {
+        "aid": "6383",
+        "app_name": "douyin_web",
+        "live_id": "1",
+        "device_platform": "web",
+        "browser_language": "zh-CN",
+        "browser_platform": "Win32",
+        "browser_name": "Chrome",
+        "browser_version": "131.0.0.0",
+        "web_rid": room_id,
+        "enter_from": "web_live",
+        "cookie_enabled": "true",
+        "screen_width": "1920",
+        "screen_height": "1080",
+        "is_wide_screen": "1",
+    }
+    resp = requests.post(
+        "https://live.douyin.com/webcast/room/web/enter/",
+        data=params,
+        headers=headers,
+        timeout=15,
+    )
+    return resp.json()
+
+
+def parse_room_input(raw: str) -> Optional[str]:
+    """从链接 / 房间号中解析出房间号（兼容短链、聚合页 query、纯房间号）"""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = re.search(r"live\.douyin\.com/([A-Za-z0-9_-]+)", s)
+    if m:
+        return m.group(1)
+    m = re.search(r"[?&]live_web_rid=(\d+)", s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[A-Za-z0-9_-]+", s):
+        return s
+    m = re.search(r"/([A-Za-z0-9_-]+)/?(\?.*)?$", s)
+    if m:
+        return m.group(1)
+    return None
+
+
+# 清晰度优先级（抖音 flv_pull_url 的 key，实测映射）：
+# FULL_HD1 = 原画/超清 > HD1 = 高清 > SD1 = 标清 > SD2 = 流畅；ORIGION 保留作历史兼容
+RESOLUTIONS = ("FULL_HD1", "HD1", "ORIGION", "SD1", "SD2")
+
+
+def pick_streams(url_map: dict) -> list:
+    """按清晰度从高到低返回流地址列表（最高清在首位）"""
+    urls = []
+    for r in RESOLUTIONS:
+        if url_map.get(r):
+            urls.append(url_map[r])
+    for v in url_map.values():
+        if v not in urls:
+            urls.append(v)
+    return urls
+
+
+def parse_stream(data: dict) -> dict:
+    rooms = (data.get("data") or {}).get("data") or []
+    if not rooms:
+        return {}
+    room = rooms[0]
+    stream = room.get("stream_url") or {}
+    flv = stream.get("flv_pull_url") or {}
+    hls = stream.get("hls_pull_url_map") or {}
+
+    return {
+        "room_id": room.get("id_str") or room.get("id"),
+        "title": room.get("title"),
+        "status": room.get("status"),
+        "user_count": room.get("user_count_str"),
+        "nickname": (room.get("owner") or {}).get("nickname"),
+        "flv": pick_streams(flv),
+        "hls": pick_streams(hls),
+    }
+
+
+# ---------- 录制管理器（核心逻辑见 recorder.py） ----------
+def _reconnect_stream(room_id: str) -> str:
+    """断线重连时重新取流；下播或取不到新流地址时抛 StreamUnavailable 停止录制。"""
+    info = parse_stream(fetch_room(room_id))
+    if info.get("status") != 2:
+        raise StreamUnavailable("直播间已下播，停止录制")
+    new_url = (info.get("flv") or [None])[0]
+    if not new_url:
+        raise StreamUnavailable("未取到新流地址，停止录制")
+    return new_url
+
+
+recorder = Recorder(reconnect_fetcher=_reconnect_stream)
+
+
+class StartReq(BaseModel):
+    input: str
+    convert: str = "off"
+
+
+class StopReq(BaseModel):
+    task_id: str
+
+
+# ---------- 开播监控（每 10 分钟检查一次，开播自动录播） ----------
+def _monitor_check_room(room_id: str) -> dict:
+    """检查直播间，返回解析后的 info（未开播时 status != 2）。"""
+    return parse_stream(fetch_room(room_id))
+
+
+def _monitor_start_record(info: dict) -> dict:
+    flv_url = (info.get("flv") or [None])[0]
+    if not flv_url:
+        raise RuntimeError("未取到 FLV 流地址")
+    return recorder.start(info["room_id"], flv_url, info, convert="off")
+
+
+def _monitor_is_room_recording(room_id: str) -> bool:
+    return any(
+        t["room_id"] == room_id and t["status"] in ("recording", "reconnecting")
+        for t in recorder.list()
+    )
+
+
+monitor = Monitor(
+    check_room=_monitor_check_room,
+    start_record=_monitor_start_record,
+    is_room_recording=_monitor_is_room_recording,
+    parse_room=parse_room_input,
+)
+
+
+def _monitor_view(t: dict) -> dict:
+    return {
+        "id": t["id"],
+        "room_id": t["room_id"],
+        "nickname": t["nickname"],
+        "title": t["title"],
+        "status": t["status"],
+        "live_status": t["live_status"],
+        "added_at": t["added_at"],
+        "last_check": t["last_check"],
+        "current_task_id": t["current_task_id"],
+        "record_count": t["record_count"],
+        "error": t["error"],
+    }
+
+
+@app.post("/api/monitor/start")
+def monitor_start(req: StartReq):
+    room_id = parse_room_input(req.input)
+    if not room_id:
+        raise HTTPException(400, "无法解析房间号，请粘贴直播间链接或房间号")
+
+    try:
+        data = fetch_room(room_id)
+    except requests.RequestException as e:
+        raise HTTPException(502, f"请求抖音失败: {e}")
+
+    info = parse_stream(data)
+    if not info:
+        snippet = json.dumps(data, ensure_ascii=False)[:600]
+        raise HTTPException(502, f"未解析到直播间信息，原始返回: {snippet}")
+
+    target = monitor.add(room_id, info)
+    return _monitor_view(target)
+
+
+@app.post("/api/monitor/stop")
+def monitor_stop(req: StopReq):
+    if not monitor.remove(req.task_id):
+        raise HTTPException(404, "未找到该监控目标")
+    return {"ok": True}
+
+
+@app.get("/api/monitor/list")
+def monitor_list():
+    return {"items": [_monitor_view(t) for t in monitor.list()]}
+
+
+def _format_size(n) -> str:
+    n = float(n or 0)
+    if n < 1024:
+        return f"{int(n)} B"
+    for unit in ("KB", "MB", "GB", "TB"):
+        n /= 1024
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}"
+    return f"{n:.1f} TB"
+
+
+def _task_view(task: dict) -> dict:
+    started = datetime.fromisoformat(task["started_at"])
+    stopped = datetime.fromisoformat(task["stopped_at"]) if task["stopped_at"] else datetime.now()
+    parts = task.get("parts") or []
+    return {
+        "id": task["id"],
+        "room_id": task["room_id"],
+        "title": task["title"],
+        "nickname": task["nickname"],
+        "status": task["status"],
+        "started_at": task["started_at"],
+        "stopped_at": task["stopped_at"],
+        "duration": int((stopped - started).total_seconds()),
+        "size": _format_size(task["bytes"]),
+        "file": parts[0] if parts else "",
+        "parts": parts,
+        "reconnects": task.get("reconnects", 0),
+        "convert": task.get("convert", "off"),
+        "conv_status": task.get("conv_status", "off"),
+        "converted": list(task.get("converted") or []),
+        "conv_error": task.get("conv_error"),
+        "error": task["error"],
+    }
+
+
+@app.post("/api/record/start")
+def record_start(req: StartReq):
+    room_id = parse_room_input(req.input)
+    if not room_id:
+        raise HTTPException(400, "无法解析房间号，请粘贴直播间链接或房间号")
+
+    try:
+        data = fetch_room(room_id)
+    except requests.RequestException as e:
+        raise HTTPException(502, f"请求抖音失败: {e}")
+
+    info = parse_stream(data)
+    if not info:
+        snippet = json.dumps(data, ensure_ascii=False)[:600]
+        raise HTTPException(502, f"未解析到直播间信息，原始返回: {snippet}")
+
+    if info.get("status") != 2:
+        raise HTTPException(400, f"该直播间当前未开播（status={info.get('status')}），无法录制")
+
+    flv_url = (info.get("flv") or [None])[0]
+    if not flv_url:
+        raise HTTPException(502, "未取到 FLV 流地址")
+
+    convert = req.convert if req.convert in ("off", "mp4", "h265") else "off"
+    task = recorder.start(room_id, flv_url, info, convert)
+    return _task_view(task)
+
+
+@app.post("/api/record/stop")
+def record_stop(req: StopReq):
+    if not recorder.stop(req.task_id):
+        raise HTTPException(404, "未找到该录制任务")
+    return {"ok": True}
+
+
+@app.get("/api/record/list")
+def record_list():
+    return {"items": [_task_view(t) for t in recorder.list()]}
+
+
+# 前端资源（只暴露录制页，避免 cookie.txt / server.py 被静态托管泄露）
+@app.get("/")
+def index():
+    return FileResponse(BASE_DIR / "record.html")
+
+
+@app.get("/record")
+def record_page():
+    return FileResponse(BASE_DIR / "record.html")
+
+
+@app.get("/record.js")
+def record_js():
+    return FileResponse(BASE_DIR / "record.js")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("server:app", host="127.0.0.1", port=8001)

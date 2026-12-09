@@ -1,0 +1,214 @@
+"""
+摸鱼直播 · 录制模块
+独立于 server.py：requests 流式下载 FLV + 断线自动重连续录（分片段）+ ffmpeg 转码。
+
+通过 reconnect_fetcher 回调解耦抖音取流逻辑，可在任意后端中复用。
+"""
+import os
+import shutil
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional
+
+import requests
+
+BASE_DIR = Path(__file__).parent
+RECORD_DIR = BASE_DIR / "records"
+
+# 录制下载直播流使用的 UA / Referer（与 server.py 的抖音接口请求头语义独立）
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+REFERER = "https://live.douyin.com/"
+
+
+class StreamUnavailable(Exception):
+    """重连时无法继续（下播 / 取不到新流地址），应停止录制。"""
+
+
+def find_ffmpeg() -> Optional[str]:
+    """定位 ffmpeg 可执行文件，返回完整路径；找不到返回 None。
+
+    优先用 shutil.which（依赖当前进程 PATH）；若当前进程 PATH 尚未刷新
+    （例如 winget 安装后未重启终端），再回退到 WinGet 的固定安装位置。
+    """
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    if local.parts:
+        candidates = [
+            local / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
+            local / "Microsoft" / "WinGet" / "Packages"
+            / "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
+            / "ffmpeg-9.1-full_build" / "bin" / "ffmpeg.exe",
+        ]
+        for p in candidates:
+            if p.is_file():
+                return str(p)
+    return None
+
+
+CONVERT_PRESETS = {
+    "mp4": ["-c", "copy"],                                        # 无损转封装，体积不变
+    "h265": ["-c:v", "libx265", "-crf", "28", "-preset", "medium",
+             "-c:a", "aac", "-b:a", "128k"],                      # H.265 压缩，明显变小
+}
+
+
+class Recorder:
+    """后台线程 + requests 流式下载 FLV，断线自动重连续录（分片段），保存到 records/"""
+
+    MAX_RETRIES = 3            # 连续重连失败上限，超过则停止
+    RETRY_BACKOFF = (2, 5, 10)  # 重连间隔（秒），逐级退避，避免高频刷接口触发风控
+
+    def __init__(self, reconnect_fetcher: Optional[Callable[[str], str]] = None):
+        RECORD_DIR.mkdir(exist_ok=True)
+        self._lock = threading.Lock()
+        self._tasks = {}   # task_id -> task dict
+        self._stops = {}   # task_id -> threading.Event
+        self._seq = 0
+        self._reconnect_fetcher = reconnect_fetcher  # 断线重连取流回调（返回新流地址）
+
+    @staticmethod
+    def _part_path(task_id: str, part: int) -> str:
+        name = f"{task_id}.flv" if part == 1 else f"{task_id}_p{part}.flv"
+        return str(RECORD_DIR / name)
+
+    def start(self, room_id: str, flv_url: str, meta: dict, convert: str = "off") -> dict:
+        with self._lock:
+            self._seq += 1
+            task_id = f"{int(time.time())}_{self._seq}"
+            stop = threading.Event()
+            task = {
+                "id": task_id,
+                "room_id": room_id,
+                "title": meta.get("title"),
+                "nickname": meta.get("nickname"),
+                "status": "recording",
+                "started_at": datetime.now().isoformat(timespec="seconds"),
+                "stopped_at": None,
+                "bytes": 0,
+                "parts": [],       # 所有片段文件路径（首个即主文件）
+                "reconnects": 0,   # 成功重连次数
+                "convert": convert,                    # off / mp4 / h265
+                "conv_status": "off" if convert == "off" else "pending",  # pending/running/done/failed/off
+                "converted": [],                       # 转换后的文件路径
+                "conv_error": None,
+                "error": None,
+            }
+            self._tasks[task_id] = task
+            self._stops[task_id] = stop
+
+        threading.Thread(target=self._run, args=(task_id, flv_url), daemon=True).start()
+        return task
+
+    def _download(self, url: str, filepath: str, stop: threading.Event, task: dict):
+        """下载一段流到 filepath。返回 None 表示无异常（被 stop 或流自然结束），否则返回错误字符串。"""
+        headers = {"User-Agent": UA, "Referer": REFERER}
+        try:
+            with requests.get(url, stream=True, headers=headers, timeout=(10, 30)) as r:
+                r.raise_for_status()
+                with open(filepath, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=65536):
+                        if stop.is_set():
+                            break
+                        if chunk:
+                            f.write(chunk)
+                            task["bytes"] += len(chunk)
+            return None
+        except Exception as e:  # noqa: BLE001
+            return str(e)
+
+    def _run(self, task_id: str, flv_url: str):
+        task = self._tasks[task_id]
+        stop = self._stops[task_id]
+        url = flv_url
+        part = 0
+        failures = 0
+        last_err = None
+
+        while not stop.is_set():
+            part += 1
+            filepath = self._part_path(task_id, part)
+            task["parts"].append(filepath)
+            task["status"] = "recording"
+            err = self._download(url, filepath, stop, task)
+
+            if stop.is_set():
+                break
+
+            # 流中断（异常或服务端断开），尝试重连
+            last_err = err or "流中断"
+            failures += 1
+            if failures > self.MAX_RETRIES:
+                task["error"] = f"流中断且连续重连 {self.MAX_RETRIES} 次失败，已停止（{last_err}）"
+                break
+
+            task["status"] = "reconnecting"
+            delay = self.RETRY_BACKOFF[min(failures, len(self.RETRY_BACKOFF)) - 1]
+            if stop.wait(delay):
+                break
+
+            try:
+                if not self._reconnect_fetcher:
+                    task["error"] = "未提供重连取流回调，停止录制"
+                    break
+                url = self._reconnect_fetcher(task["room_id"])
+                task["reconnects"] += 1
+            except StreamUnavailable as e:
+                task["error"] = str(e)
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = f"重连取流失败: {e}"
+
+        with self._lock:
+            task["status"] = "stopped"
+            task["stopped_at"] = datetime.now().isoformat(timespec="seconds")
+
+        if task.get("convert") not in (None, "off"):
+            threading.Thread(target=self._convert, args=(task_id,), daemon=True).start()
+
+    def _convert(self, task_id: str):
+        """录制结束后，用 ffmpeg 把各片段转成 MP4（off 则跳过）。"""
+        task = self._tasks[task_id]
+        preset = task.get("convert") or "off"
+        if preset == "off":
+            return
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            task["conv_status"] = "failed"
+            task["conv_error"] = "未检测到 ffmpeg，无法转换。请安装 ffmpeg 并加入 PATH 后重试"
+            return
+        task["conv_status"] = "running"
+        converted = []
+        try:
+            for i, src in enumerate(task["parts"], 1):
+                dst = str(Path(src).with_suffix(".mp4"))
+                cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                       "-i", src, *CONVERT_PRESETS[preset], dst]
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"片段#{i} 转换失败：{proc.stderr.strip()[:300]}")
+                converted.append(dst)
+            task["converted"] = converted
+            task["conv_status"] = "done"
+        except Exception as e:  # noqa: BLE001
+            task["conv_status"] = "failed"
+            task["conv_error"] = str(e)
+
+    def stop(self, task_id: str) -> bool:
+        ev = self._stops.get(task_id)
+        if not ev:
+            return False
+        ev.set()
+        return True
+
+    def list(self) -> list:
+        with self._lock:
+            return sorted(self._tasks.values(), key=lambda t: t["started_at"], reverse=True)
