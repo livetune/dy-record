@@ -77,8 +77,17 @@ class Recorder:
         self._reconnect_fetcher = reconnect_fetcher  # 断线重连取流回调（返回新流地址）
 
     @staticmethod
-    def _part_path(task_id: str, part: int) -> str:
-        name = f"{task_id}.flv" if part == 1 else f"{task_id}_p{part}.flv"
+    def _sanitize_filename(s: str) -> str:
+        """清理昵称/房间号中的文件系统非法字符，返回安全文件名片段。"""
+        s = (s or "").strip()
+        s = "".join("_" if c in '/\\:*?"<>|' else c for c in s)
+        s = " ".join(s.split())          # 压缩连续空白为单空格
+        s = s.replace(" ", "_")
+        return s.strip("._") or "unknown"
+
+    @staticmethod
+    def _part_path(stem: str, part: int) -> str:
+        name = f"{stem}.flv" if part == 1 else f"{stem}_p{part}.flv"
         return str(RECORD_DIR / name)
 
     def start(self, room_id: str, flv_url: str, meta: dict, convert: str = "off") -> dict:
@@ -86,9 +95,16 @@ class Recorder:
             self._seq += 1
             task_id = f"{int(time.time())}_{self._seq}"
             stop = threading.Event()
+            # 可读文件名：开始时间_主播昵称_房间号（同秒重名则追加序号兜底）
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            stem = f"{ts}_{self._sanitize_filename(meta.get('nickname'))}_{self._sanitize_filename(room_id)}"
+            used = {t.get("stem") for t in self._tasks.values()}
+            if stem in used:
+                stem = f"{stem}_{self._seq}"
             task = {
                 "id": task_id,
                 "room_id": room_id,
+                "stem": stem,
                 "title": meta.get("title"),
                 "nickname": meta.get("nickname"),
                 "status": "recording",
@@ -145,7 +161,7 @@ class Recorder:
 
         while not stop.is_set():
             part += 1
-            filepath = self._part_path(task_id, part)
+            filepath = self._part_path(task["stem"], part)
             task["parts"].append(filepath)
             task["status"] = "recording"
             err = self._download(url, filepath, stop, task)
