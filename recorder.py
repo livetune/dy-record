@@ -55,9 +55,17 @@ def find_ffmpeg() -> Optional[str]:
 
 
 CONVERT_PRESETS = {
-    "mp4": ["-c", "copy"],                                        # 无损转封装，体积不变
-    "h265": ["-c:v", "libx265", "-crf", "28", "-preset", "medium",
-             "-c:a", "aac", "-b:a", "128k"],                      # H.265 压缩，明显变小
+    # input：输入侧选项（放在 -i 之前），+genpts 重新生成连续时间戳，修复抖音 FLV 时长异常
+    # output：输出侧选项（放在 -i 之后）
+    "mp4": {
+        "input": ["-fflags", "+genpts"],
+        "output": ["-c", "copy", "-movflags", "+faststart"],      # 无损转封装，体积不变
+    },
+    "h265": {
+        "input": ["-fflags", "+genpts"],
+        "output": ["-c:v", "libx265", "-crf", "28", "-preset", "medium",
+                   "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"],  # H.265 压缩，明显变小
+    },
 }
 
 
@@ -220,10 +228,11 @@ class Recorder:
         task["conv_status"] = "running"
         converted = []
         try:
+            preset_cfg = CONVERT_PRESETS[preset]
             for i, src in enumerate(task["parts"], 1):
                 dst = str(Path(src).with_suffix(".mp4"))
                 cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                       "-i", src, *CONVERT_PRESETS[preset], dst]
+                       *preset_cfg["input"], "-i", src, *preset_cfg["output"], dst]
                 proc = subprocess.run(cmd, capture_output=True, text=True)
                 if proc.returncode != 0:
                     raise RuntimeError(f"片段#{i} 转换失败：{proc.stderr.strip()[:300]}")
