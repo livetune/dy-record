@@ -75,7 +75,8 @@ class Recorder:
     MAX_RETRIES = 3            # 连续重连失败上限，超过则停止
     RETRY_BACKOFF = (2, 5, 10)  # 重连间隔（秒），逐级退避，避免高频刷接口触发风控
 
-    def __init__(self, reconnect_fetcher: Optional[Callable[[str], str]] = None):
+    def __init__(self, reconnect_fetcher: Optional[Callable[[str], str]] = None,
+                 repair_flv: bool = True):
         RECORD_DIR.mkdir(exist_ok=True)
         self._lock = threading.Lock()
         self._tasks = {}   # task_id -> task dict
@@ -83,6 +84,7 @@ class Recorder:
         self._active = {}  # task_id -> 当前活跃的 response，用于 stop 时及时中断阻塞中的下载
         self._seq = 0
         self._reconnect_fetcher = reconnect_fetcher  # 断线重连取流回调（返回新流地址）
+        self.repair_flv = repair_flv  # 录制结束后自动修复 FLV 时长（仅 convert=off 时生效）
 
     @staticmethod
     def _sanitize_filename(s: str) -> str:
@@ -125,6 +127,9 @@ class Recorder:
                 "conv_status": "off" if convert == "off" else "pending",  # pending/running/done/failed/off
                 "converted": [],                       # 转换后的文件路径
                 "conv_error": None,
+                # 录制结束后自动修复 FLV 时长（仅 convert=off 时生效）
+                "repair_status": "pending" if (convert in (None, "off") and self.repair_flv) else "off",
+                "repair_error": None,
                 "error": None,
             }
             self._tasks[task_id] = task
@@ -213,6 +218,8 @@ class Recorder:
 
         if task.get("convert") not in (None, "off"):
             threading.Thread(target=self._convert, args=(task_id,), daemon=True).start()
+        elif self.repair_flv:
+            threading.Thread(target=self._repair_flv, args=(task_id,), daemon=True).start()
 
     def _convert(self, task_id: str):
         """录制结束后，用 ffmpeg 把各片段转成 MP4（off 则跳过）。"""
@@ -242,6 +249,53 @@ class Recorder:
         except Exception as e:  # noqa: BLE001
             task["conv_status"] = "failed"
             task["conv_error"] = str(e)
+
+    def _repair_flv(self, task_id: str):
+        """录制结束后，用 -fflags +genpts 重封装各 FLV 片段，修复时长异常并替换原文件。"""
+        task = self._tasks[task_id]
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            task["repair_status"] = "failed"
+            task["repair_error"] = "未检测到 ffmpeg，跳过时长修复"
+            return
+        task["repair_status"] = "running"
+        errors = []
+        try:
+            for i, src_path in enumerate(task["parts"], 1):
+                src = Path(src_path)
+                if not src.exists():
+                    errors.append(f"片段#{i} 文件不存在")
+                    continue
+                tmp = src.with_name(src.name + ".repair.tmp")
+                cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                       "-fflags", "+genpts", "-i", str(src),
+                       "-c", "copy", "-f", "flv", str(tmp)]
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                if proc.returncode != 0:
+                    self._unlink_quiet(tmp)
+                    errors.append(f"片段#{i} 修复失败：{proc.stderr.strip()[:200]}")
+                    continue
+                try:
+                    os.replace(tmp, src)   # 原子替换，修复成功后原文件被新文件覆盖
+                except OSError as e:
+                    self._unlink_quiet(tmp)
+                    errors.append(f"片段#{i} 替换失败：{e}")
+                    continue
+            if errors:
+                task["repair_status"] = "failed"
+                task["repair_error"] = "；".join(errors)[:500]
+            else:
+                task["repair_status"] = "done"
+        except Exception as e:  # noqa: BLE001
+            task["repair_status"] = "failed"
+            task["repair_error"] = str(e)
+
+    @staticmethod
+    def _unlink_quiet(path: Path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def stop(self, task_id: str) -> bool:
         ev = self._stops.get(task_id)

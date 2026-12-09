@@ -273,6 +273,8 @@ def _task_view(task: dict) -> dict:
         "conv_status": task.get("conv_status", "off"),
         "converted": list(task.get("converted") or []),
         "conv_error": task.get("conv_error"),
+        "repair_status": task.get("repair_status", "off"),
+        "repair_error": task.get("repair_error"),
         "error": task["error"],
     }
 

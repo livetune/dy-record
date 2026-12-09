@@ -97,6 +97,18 @@ function renderTasks(tasks) {
         convLine = `<div class="task-error">转换失败：${escapeHtml(t.conv_error || "")}</div>`;
       }
     }
+    let repairLine = "";
+    if (t.convert === "off") {
+      if (t.repair_status === "pending") {
+        repairLine = `<div class="task-file">录完自动修复时长…</div>`;
+      } else if (t.repair_status === "running") {
+        repairLine = `<div class="task-file">修复时长中…</div>`;
+      } else if (t.repair_status === "done") {
+        repairLine = `<div class="task-file" style="color:var(--green)">时长已修复</div>`;
+      } else if (t.repair_status === "failed") {
+        repairLine = `<div class="task-error">时长修复失败：${escapeHtml(t.repair_error || "")}</div>`;
+      }
+    }
     const stopBtn = active
       ? `<button class="stop" data-id="${escapeHtml(t.id)}">停止</button>`
       : "";
@@ -107,7 +119,7 @@ function renderTasks(tasks) {
         <div class="task-body">
           <div class="task-title">${badge}${escapeHtml(t.title || "（无标题）")}</div>
           <div class="task-meta">${meta}</div>
-          ${errLine}${fileLine}${convLine}
+          ${errLine}${fileLine}${convLine}${repairLine}
         </div>
         ${stopBtn}
       </div>`;
