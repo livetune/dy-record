@@ -76,6 +76,7 @@ def fetch_room(room_id: str) -> dict:
         headers=headers,
         timeout=15,
     )
+    resp.raise_for_status()
     return resp.json()
 
 
@@ -203,9 +204,9 @@ def _monitor_view(t: dict) -> dict:
     }
 
 
-@app.post("/api/monitor/start")
-def monitor_start(req: StartReq):
-    room_id = parse_room_input(req.input)
+def _resolve_room(raw: str) -> tuple[str, dict]:
+    """解析房间号并取流，返回 (room_id, info)；失败抛 HTTPException。"""
+    room_id = parse_room_input(raw)
     if not room_id:
         raise HTTPException(400, "无法解析房间号，请粘贴直播间链接或房间号")
 
@@ -218,7 +219,12 @@ def monitor_start(req: StartReq):
     if not info:
         snippet = json.dumps(data, ensure_ascii=False)[:600]
         raise HTTPException(502, f"未解析到直播间信息，原始返回: {snippet}")
+    return room_id, info
 
+
+@app.post("/api/monitor/start")
+def monitor_start(req: StartReq):
+    room_id, info = _resolve_room(req.input)
     target = monitor.add(room_id, info)
     return _monitor_view(target)
 
@@ -273,19 +279,7 @@ def _task_view(task: dict) -> dict:
 
 @app.post("/api/record/start")
 def record_start(req: StartReq):
-    room_id = parse_room_input(req.input)
-    if not room_id:
-        raise HTTPException(400, "无法解析房间号，请粘贴直播间链接或房间号")
-
-    try:
-        data = fetch_room(room_id)
-    except requests.RequestException as e:
-        raise HTTPException(502, f"请求抖音失败: {e}")
-
-    info = parse_stream(data)
-    if not info:
-        snippet = json.dumps(data, ensure_ascii=False)[:600]
-        raise HTTPException(502, f"未解析到直播间信息，原始返回: {snippet}")
+    room_id, info = _resolve_room(req.input)
 
     if info.get("status") != 2:
         raise HTTPException(400, f"该直播间当前未开播（status={info.get('status')}），无法录制")

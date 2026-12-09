@@ -128,39 +128,47 @@ class Monitor:
 
     def _check_one(self, t: dict):
         try:
-            info = self._check_room(t["room_id"])
+            info = self._check_room(t["room_id"])  # 网络调用放锁外
         except Exception as e:  # noqa: BLE001
-            t["error"] = f"检查失败: {e}"
-            t["last_check"] = self._now()
+            with self._lock:
+                t["error"] = f"检查失败: {e}"
+                t["last_check"] = self._now()
             return
         self._handle_info(t, info)
 
     def _handle_info(self, t: dict, info: dict):
-        t["last_check"] = self._now()
-        t["error"] = None
-        if info.get("nickname"):
-            t["nickname"] = info["nickname"]
-        if info.get("title"):
-            t["title"] = info["title"]
+        room_id = t["room_id"]
+        live_status = info.get("status")
+        with self._lock:
+            t["last_check"] = self._now()
+            t["error"] = None
+            if info.get("nickname"):
+                t["nickname"] = info["nickname"]
+            if info.get("title"):
+                t["title"] = info["title"]
+            t["live_status"] = live_status
 
-        if info.get("status") != 2:
-            t["live_status"] = info.get("status")
-            t["status"] = "waiting"
-            t["current_task_id"] = None
+        if live_status != 2:
+            with self._lock:
+                t["status"] = "waiting"
+                t["current_task_id"] = None
             return
 
-        t["live_status"] = 2
-        if self._is_room_recording(t["room_id"]):
-            t["status"] = "recording"
+        # 回调（recorder.list / recorder.start）放锁外，避免 monitor 锁嵌套 recorder 锁
+        if self._is_room_recording(room_id):
+            with self._lock:
+                t["status"] = "recording"
             return
         try:
             task = self._start_record(info)
-            t["current_task_id"] = task["id"]
-            t["record_count"] += 1
-            t["status"] = "recording"
+            with self._lock:
+                t["current_task_id"] = task["id"]
+                t["record_count"] += 1
+                t["status"] = "recording"
         except Exception as e:  # noqa: BLE001
-            t["status"] = "error"
-            t["error"] = f"启动录制失败: {e}"
+            with self._lock:
+                t["status"] = "error"
+                t["error"] = f"启动录制失败: {e}"
 
     def list(self) -> list:
         with self._lock:

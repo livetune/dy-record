@@ -1,3 +1,8 @@
+# Python 依赖
 fastapi>=0.115
 uvicorn>=0.32
 requests>=2.31
+
+# 转码功能（可选）：录制结束转 MP4 / H.265 需额外安装 ffmpeg 并加入 PATH。
+#   Windows: winget install Gyan.FFmpeg   （或 https://ffmpeg.org/download.html）
+#   默认"不转换"仅保留 FLV，无需 ffmpeg。

@@ -72,6 +72,7 @@ class Recorder:
         self._lock = threading.Lock()
         self._tasks = {}   # task_id -> task dict
         self._stops = {}   # task_id -> threading.Event
+        self._active = {}  # task_id -> 当前活跃的 response，用于 stop 时及时中断阻塞中的下载
         self._seq = 0
         self._reconnect_fetcher = reconnect_fetcher  # 断线重连取流回调（返回新流地址）
 
@@ -111,19 +112,28 @@ class Recorder:
     def _download(self, url: str, filepath: str, stop: threading.Event, task: dict):
         """下载一段流到 filepath。返回 None 表示无异常（被 stop 或流自然结束），否则返回错误字符串。"""
         headers = {"User-Agent": UA, "Referer": REFERER}
+        task_id = task["id"]
+        r = None
         try:
-            with requests.get(url, stream=True, headers=headers, timeout=(10, 30)) as r:
-                r.raise_for_status()
-                with open(filepath, "wb") as f:
-                    for chunk in r.iter_content(chunk_size=65536):
-                        if stop.is_set():
-                            break
-                        if chunk:
-                            f.write(chunk)
-                            task["bytes"] += len(chunk)
+            r = requests.get(url, stream=True, headers=headers, timeout=(10, 30))
+            with self._lock:
+                self._active[task_id] = r   # 登记活跃 response，供 stop() 主动关闭以即时中断
+            r.raise_for_status()
+            with open(filepath, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if stop.is_set():
+                        break
+                    if chunk:
+                        f.write(chunk)
+                        task["bytes"] += len(chunk)
             return None
         except Exception as e:  # noqa: BLE001
             return str(e)
+        finally:
+            if r is not None:
+                with self._lock:
+                    self._active.pop(task_id, None)
+                r.close()
 
     def _run(self, task_id: str, flv_url: str):
         task = self._tasks[task_id]
@@ -143,29 +153,35 @@ class Recorder:
             if stop.is_set():
                 break
 
-            # 流中断（异常或服务端断开），尝试重连
+            # 流中断（异常或服务端断开），进入重连循环
             last_err = err or "流中断"
-            failures += 1
-            if failures > self.MAX_RETRIES:
-                task["error"] = f"流中断且连续重连 {self.MAX_RETRIES} 次失败，已停止（{last_err}）"
-                break
-
             task["status"] = "reconnecting"
-            delay = self.RETRY_BACKOFF[min(failures, len(self.RETRY_BACKOFF)) - 1]
-            if stop.wait(delay):
-                break
 
-            try:
-                if not self._reconnect_fetcher:
-                    task["error"] = "未提供重连取流回调，停止录制"
+            while not stop.is_set():
+                failures += 1
+                if failures > self.MAX_RETRIES:
+                    task["error"] = f"流中断且连续重连 {self.MAX_RETRIES} 次失败，已停止（{last_err}）"
                     break
-                url = self._reconnect_fetcher(task["room_id"])
-                task["reconnects"] += 1
-            except StreamUnavailable as e:
-                task["error"] = str(e)
+                delay = self.RETRY_BACKOFF[min(failures, len(self.RETRY_BACKOFF)) - 1]
+                if stop.wait(delay):
+                    break
+                try:
+                    if not self._reconnect_fetcher:
+                        task["error"] = "未提供重连取流回调，停止录制"
+                        break
+                    url = self._reconnect_fetcher(task["room_id"])
+                    task["reconnects"] += 1
+                    failures = 0   # 重连成功，重置失败计数
+                    break
+                except StreamUnavailable as e:
+                    task["error"] = str(e)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    last_err = f"重连取流失败: {e}"
+                    # 继续重连循环，带退避重试
+
+            if task.get("error"):
                 break
-            except Exception as e:  # noqa: BLE001
-                last_err = f"重连取流失败: {e}"
 
         with self._lock:
             task["status"] = "stopped"
@@ -207,6 +223,14 @@ class Recorder:
         if not ev:
             return False
         ev.set()
+        # 主动关闭活跃的流下载，让 iter_content 立即退出（否则最多要等读超时 30s）
+        with self._lock:
+            active = self._active.pop(task_id, None)
+        if active is not None:
+            try:
+                active.close()
+            except Exception:  # noqa: BLE001
+                pass
         return True
 
     def list(self) -> list:

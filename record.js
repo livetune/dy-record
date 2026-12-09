@@ -9,6 +9,21 @@ const list = $("task-list");
 function showMsg(text, type) {
   msg.textContent = text || "";
   msg.className = type || "";
+  delete msg.dataset.conn;   // 用户操作提示覆盖连接错误标记
+}
+
+// 连接状态提示：服务不可用时给出可见反馈，恢复后自动清除（不覆盖用户操作提示）
+function showConnError(el, text) {
+  el.textContent = text;
+  el.className = "error";
+  el.dataset.conn = "1";
+}
+function clearConnError(el) {
+  if (el.dataset.conn) {
+    el.textContent = "";
+    el.className = "";
+    delete el.dataset.conn;
+  }
 }
 
 function fmtDuration(sec) {
@@ -129,8 +144,10 @@ async function refresh() {
     const data = await resp.json();
     renderTasks(data.items || []);
     bindStops();
+    clearConnError(msg);
   } catch (e) {
     console.error("刷新任务列表失败:", e);
+    showConnError(msg, "无法连接录制服务，请确认服务已启动");
   }
 }
 
@@ -174,6 +191,7 @@ const monitorList = $("monitor-list");
 function showMonitorMsg(text, type) {
   monitorMsg.textContent = text || "";
   monitorMsg.className = type || "";
+  delete monitorMsg.dataset.conn;
 }
 
 function renderMonitors(items) {
@@ -243,8 +261,10 @@ async function refreshMonitors() {
     const data = await resp.json();
     renderMonitors(data.items || []);
     bindMonitorStops();
+    clearConnError(monitorMsg);
   } catch (e) {
     console.error("刷新监控列表失败:", e);
+    showConnError(monitorMsg, "无法连接监控服务，请确认服务已启动");
   }
 }
 
