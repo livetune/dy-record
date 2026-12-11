@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import requests
 
-from recorder import Recorder, StreamUnavailable
+from recorder import Recorder, StreamUnavailable, RECORD_DIR
 from monitor import Monitor
 
 BASE_DIR = Path(__file__).parent
@@ -307,6 +307,52 @@ def record_list():
     return {"items": [_task_view(t) for t in recorder.list()]}
 
 
+# ---------- 视频库（已录制文件：列表 / 播放 / 删除） ----------
+VIDEO_EXTS = {".flv", ".mp4"}
+
+
+def _safe_video_path(name: str) -> Path:
+    """校验文件名，防止路径穿越；返回 records/ 下的文件路径。"""
+    name = (name or "").strip()
+    if not name or Path(name).name != name or name in (".", ".."):
+        raise HTTPException(400, "非法文件名")
+    path = RECORD_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "文件不存在")
+    return path
+
+
+@app.get("/api/videos")
+def list_videos():
+    items = []
+    for p in RECORD_DIR.glob("*"):
+        if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
+            continue
+        st = p.stat()
+        items.append({
+            "name": p.name,
+            "size": _format_size(st.st_size),
+            "mtime": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+            "ext": p.suffix.lower().lstrip("."),
+        })
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return {"items": items}
+
+
+@app.get("/api/videos/stream")
+def stream_video(name: str):
+    path = _safe_video_path(name)
+    media = "video/mp4" if path.suffix.lower() == ".mp4" else "video/x-flv"
+    return FileResponse(path, media_type=media)
+
+
+@app.delete("/api/videos")
+def delete_video(name: str):
+    path = _safe_video_path(name)
+    path.unlink()
+    return {"ok": True}
+
+
 # 前端资源（只暴露录制页，避免 cookie.txt / server.py 被静态托管泄露）
 @app.get("/")
 def index():
@@ -321,6 +367,16 @@ def record_page():
 @app.get("/record.js")
 def record_js():
     return FileResponse(BASE_DIR / "record.js")
+
+
+@app.get("/player")
+def player_page():
+    return FileResponse(BASE_DIR / "player.html")
+
+
+@app.get("/player.js")
+def player_js():
+    return FileResponse(BASE_DIR / "player.js")
 
 
 if __name__ == "__main__":

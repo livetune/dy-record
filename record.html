@@ -77,6 +77,12 @@ select:focus { border-color: var(--accent); }
 .badge.waiting { background: var(--border); color: var(--muted); }
 button.stop { background: transparent; border: 1px solid var(--accent); color: var(--accent); padding: 6px 14px; font-size: 13px; flex-shrink: 0; margin-top: 2px; }
 .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 30px 0; }
+a.play { padding: 6px 14px; background: var(--green); color: #fff; border-radius: var(--radius); text-decoration: none; font-size: 13px; flex-shrink: 0; margin-top: 2px; }
+a.play:hover { opacity: .88; }
+button.del { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 6px 14px; font-size: 13px; flex-shrink: 0; margin-top: 2px; }
+button.del:hover { color: #ff6b81; border-color: #ff6b81; }
+.status-dot.mp4 { background: var(--green); }
+.status-dot.flv { background: var(--muted); }
 </style>
 </head>
 <body>
@@ -123,6 +129,11 @@ button.stop { background: transparent; border: 1px solid var(--accent); color: v
   <div class="card">
     <h2>录制任务</h2>
     <div id="task-list"><div class="empty">暂无录制任务</div></div>
+  </div>
+
+  <div class="card">
+    <h2>视频库</h2>
+    <div id="video-list"><div class="empty">暂无已录制视频</div></div>
   </div>
 </div>
 <script src="record.js"></script>

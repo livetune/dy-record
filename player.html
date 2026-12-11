@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>视频播放 · dy-record</title>
+<style>
+:root {
+  --bg: #0f1115; --panel: #171a20; --border: #262b34;
+  --text: #e6e8ec; --muted: #8a919f; --accent: #fe2c55; --yellow: #f5a623;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  min-height: 100vh; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+}
+.wrap { max-width: 960px; margin: 0 auto; padding: 16px; }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+a.back { color: var(--accent); text-decoration: none; font-size: 14px; flex-shrink: 0; }
+h1 { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+video { width: 100%; background: #000; border-radius: 10px; border: 1px solid var(--border); max-height: 72vh; }
+#tip { display: none; color: var(--yellow); font-size: 14px; margin-top: 16px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="back" href="/">← 返回</a>
+    <h1 id="title">视频播放</h1>
+  </header>
+  <video id="video" controls autoplay></video>
+  <div id="tip"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

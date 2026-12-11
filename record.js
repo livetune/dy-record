@@ -311,3 +311,68 @@ $("monitor-form").addEventListener("submit", async (e) => {
 
 refreshMonitors();
 setInterval(refreshMonitors, 5000);
+
+// ---------- 视频库 ----------
+const videoList = $("video-list");
+
+function renderVideos(items) {
+  if (!items || !items.length) {
+    videoList.innerHTML = '<div class="empty">暂无已录制视频</div>';
+    return;
+  }
+  videoList.innerHTML = items.map((v) => {
+    const isMp4 = v.ext === "mp4";
+    const badge = isMp4
+      ? '<span class="badge stopped">MP4</span>'
+      : '<span class="badge waiting">FLV</span>';
+    const meta = `${escapeHtml(v.size || "0 B")} · ${escapeHtml((v.mtime || "").replace("T", " "))}`;
+    return `
+      <div class="task">
+        <div class="status-dot ${v.ext}"></div>
+        <div class="task-body">
+          <div class="task-title">${badge}${escapeHtml(v.name)}</div>
+          <div class="task-meta">${meta}</div>
+        </div>
+        <a class="play" href="/player?name=${encodeURIComponent(v.name)}" target="_blank">播放</a>
+        <button class="del" data-name="${escapeHtml(v.name)}">删除</button>
+      </div>`;
+  }).join("");
+}
+
+function bindVideoActions() {
+  videoList.querySelectorAll("button.del").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const name = b.dataset.name;
+      if (!confirm(`确定删除 ${name} 吗？此操作不可恢复。`)) return;
+      b.disabled = true;
+      try {
+        const resp = await fetch("/api/videos?name=" + encodeURIComponent(name), {
+          method: "DELETE",
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${resp.status}`);
+        }
+      } catch (e) {
+        alert("删除失败：" + (e.message || e));
+      }
+      refreshVideos();
+    });
+  });
+}
+
+async function refreshVideos() {
+  try {
+    const resp = await fetch("/api/videos");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    renderVideos(data.items || []);
+    bindVideoActions();
+  } catch (e) {
+    console.error("刷新视频列表失败:", e);
+    videoList.innerHTML = '<div class="empty">无法加载视频列表，请确认服务已启动</div>';
+  }
+}
+
+refreshVideos();
+setInterval(refreshVideos, 5000);
