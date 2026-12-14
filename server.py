@@ -110,7 +110,10 @@ def fetch_following() -> list:
     resp.raise_for_status()
     data = resp.json()
     if data.get("status_code") == 20003:
-        raise HTTPException(401, "Cookie 未登录或已失效，请更新 cookie.txt")
+        hint = "Cookie 未登录或已失效，请更新 cookie.txt"
+        if "sessionid" not in cookie:
+            hint += "（检测到缺少 sessionid 登录态字段，请确认浏览器已登录并复制完整 Cookie）"
+        raise HTTPException(401, hint)
     rows = (data.get("data") or {}).get("data") or []
     items = []
     for row in rows:

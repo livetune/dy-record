@@ -440,7 +440,7 @@ followLoad.addEventListener("click", async () => {
       return `<option value="${escapeHtml(u.room_id)}">${escapeHtml(label)}</option>`;
     }).join("");
     followingSelect.innerHTML =
-      `<option value="">选择正在直播的关注主播（${items.length} 个）</option>` + options;
+      `<option value="">选择关注主播（${items.length} 个）</option>` + options;
     if (!items.length) {
       showMsg("当前关注列表中没有正在直播的主播", "");
     } else {

@@ -42,7 +42,7 @@ button {
 button:hover { opacity: .88; }
 button:disabled { opacity: .5; cursor: default; }
 select {
-  padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
+  min-width: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
   border-radius: var(--radius); color: var(--text); font-size: 13px; outline: none;
   cursor: pointer; transition: border-color .15s;
 }
@@ -108,9 +108,9 @@ button.del:hover { color: #ff6b81; border-color: #ff6b81; }
       </div>
       <div class="row" style="margin-top:4px">
         <select id="following" style="flex:1">
-          <option value="">选择正在直播的关注主播（先点右侧加载）</option>
+          <option value="">选择关注主播</option>
         </select>
-        <button type="button" id="follow-load">加载关注主播</button>
+        <button type="button" id="follow-load" title="加载关注主播" style="flex-shrink:0">加载</button>
       </div>
       <label class="convert-opt">
         录完自动转
