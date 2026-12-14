@@ -320,23 +320,40 @@ function renderVideos(items) {
     videoList.innerHTML = '<div class="empty">暂无已录制视频</div>';
     return;
   }
-  videoList.innerHTML = items.map((v) => {
-    const isMp4 = v.ext === "mp4";
-    const badge = isMp4
-      ? '<span class="badge stopped">MP4</span>'
-      : '<span class="badge waiting">FLV</span>';
-    const meta = `${escapeHtml(v.size || "0 B")} · ${escapeHtml((v.mtime || "").replace("T", " "))}`;
-    return `
-      <div class="task">
-        <div class="status-dot ${v.ext}"></div>
-        <div class="task-body">
-          <div class="task-title">${badge}${escapeHtml(v.name)}</div>
-          <div class="task-meta">${meta}</div>
-        </div>
-        <a class="play" href="/player?name=${encodeURIComponent(v.name)}" target="_blank">播放</a>
-        <button class="del" data-name="${escapeHtml(v.name)}">删除</button>
+  // 按主播分组（组内按时间倒序）
+  const groups = new Map();
+  items.forEach((v) => {
+    const nick = v.nickname || "未知主播";
+    if (!groups.has(nick)) groups.set(nick, []);
+    groups.get(nick).push(v);
+  });
+  let html = "";
+  groups.forEach((videos, nick) => {
+    videos.sort((a, b) => (b.mtime || "").localeCompare(a.mtime || ""));
+    const rows = videos.map((v) => {
+      const isMp4 = v.ext === "mp4";
+      const badge = isMp4
+        ? '<span class="badge stopped">MP4</span>'
+        : '<span class="badge waiting">FLV</span>';
+      const meta = `${escapeHtml(v.size || "0 B")} · ${escapeHtml((v.mtime || "").replace("T", " "))}`;
+      return `
+        <div class="task">
+          <div class="status-dot ${v.ext}"></div>
+          <div class="task-body">
+            <div class="task-file-name">${badge}${escapeHtml(v.name)}</div>
+            <div class="task-meta">${meta}</div>
+          </div>
+          <a class="play" href="/player?name=${encodeURIComponent(v.name)}" target="_blank">播放</a>
+          <button class="del" data-name="${escapeHtml(v.name)}">删除</button>
+        </div>`;
+    }).join("");
+    html += `
+      <div class="video-group">
+        <div class="video-group-title">${escapeHtml(nick)}<span class="count">${videos.length} 个视频</span></div>
+        ${rows}
       </div>`;
-  }).join("");
+  });
+  videoList.innerHTML = html;
 }
 
 function bindVideoActions() {
@@ -376,3 +393,71 @@ async function refreshVideos() {
 
 refreshVideos();
 setInterval(refreshVideos, 5000);
+
+// ---------- 合并片段 ----------
+const mergeBtn = $("merge-btn");
+
+mergeBtn.addEventListener("click", async () => {
+  if (!confirm("将把同一天同一主播的多个片段合并成一个 MP4，并删除原始片段。确定继续吗？")) return;
+  mergeBtn.disabled = true;
+  showMsg("正在合并片段…", "");
+  try {
+    const resp = await fetch("/api/videos/merge", { method: "POST" });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const n = (data.merged || []).length;
+    const errN = (data.errors || []).length;
+    if (n) {
+      showMsg(`已合并 ${n} 组片段${errN ? `，${errN} 组失败` : ""}`, "ok");
+    } else if (errN) {
+      showMsg(`合并失败：${data.errors[0].error}`, "error");
+    } else {
+      showMsg("没有可合并的多片段", "");
+    }
+  } catch (e) {
+    showMsg("合并失败：" + (e.message || e), "error");
+  } finally {
+    mergeBtn.disabled = false;
+  }
+  refreshVideos();
+});
+
+// ---------- 关注主播 ----------
+const followingSelect = $("following");
+const followLoad = $("follow-load");
+
+followLoad.addEventListener("click", async () => {
+  followLoad.disabled = true;
+  followingSelect.disabled = true;
+  showMsg("正在加载关注主播…", "");
+  try {
+    const resp = await fetch("/api/following");
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    const items = data.items || [];
+    const options = items.map((u) => {
+      const label = `${u.nickname || "未知主播"}${u.title ? " · " + u.title : ""}`;
+      return `<option value="${escapeHtml(u.room_id)}">${escapeHtml(label)}</option>`;
+    }).join("");
+    followingSelect.innerHTML =
+      `<option value="">选择正在直播的关注主播（${items.length} 个）</option>` + options;
+    if (!items.length) {
+      showMsg("当前关注列表中没有正在直播的主播", "");
+    } else {
+      showMsg(`已加载 ${items.length} 个正在直播的关注主播`, "ok");
+    }
+  } catch (e) {
+    showMsg("加载关注主播失败：" + (e.message || e), "error");
+  } finally {
+    followLoad.disabled = false;
+    followingSelect.disabled = false;
+  }
+});
+
+followingSelect.addEventListener("change", () => {
+  const rid = followingSelect.value;
+  if (rid) {
+    input.value = rid;
+    showMsg("已选择主播，点击「开始录制」即可", "ok");
+  }
+});

@@ -83,6 +83,14 @@ button.del { background: transparent; border: 1px solid var(--border); color: va
 button.del:hover { color: #ff6b81; border-color: #ff6b81; }
 .status-dot.mp4 { background: var(--green); }
 .status-dot.flv { background: var(--muted); }
+.card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.card-head h2 { margin-bottom: 0; }
+.card-head button { padding: 8px 16px; font-size: 13px; }
+.video-group { margin-bottom: 18px; }
+.video-group:last-child { margin-bottom: 0; }
+.video-group-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
+.video-group-title .count { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+.task-file-name { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -97,6 +105,12 @@ button.del:hover { color: #ff6b81; border-color: #ff6b81; }
       <div class="row">
         <input id="input" type="text" placeholder="粘贴直播间链接或房间号，回车开始录制" spellcheck="false">
         <button type="submit" id="start-btn">开始录制</button>
+      </div>
+      <div class="row" style="margin-top:4px">
+        <select id="following" style="flex:1">
+          <option value="">选择正在直播的关注主播（先点右侧加载）</option>
+        </select>
+        <button type="button" id="follow-load">加载关注主播</button>
       </div>
       <label class="convert-opt">
         录完自动转
@@ -132,7 +146,10 @@ button.del:hover { color: #ff6b81; border-color: #ff6b81; }
   </div>
 
   <div class="card">
-    <h2>视频库</h2>
+    <div class="card-head">
+      <h2>视频库</h2>
+      <button type="button" id="merge-btn">合并片段</button>
+    </div>
     <div id="video-list"><div class="empty">暂无已录制视频</div></div>
   </div>
 </div>

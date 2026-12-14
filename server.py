@@ -5,6 +5,7 @@ dy-record · 抖音直播录制服务
 """
 import json
 import re
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import requests
 
-from recorder import Recorder, StreamUnavailable, RECORD_DIR
+from recorder import Recorder, StreamUnavailable, RECORD_DIR, find_ffmpeg
 from monitor import Monitor
 
 BASE_DIR = Path(__file__).parent
@@ -78,6 +79,52 @@ def fetch_room(room_id: str) -> dict:
     )
     resp.raise_for_status()
     return resp.json()
+
+
+def fetch_following() -> list:
+    """获取关注列表中正在直播的主播（需登录 Cookie）。"""
+    cookie = load_cookie()
+    headers = {
+        "User-Agent": UA,
+        "Referer": "https://live.douyin.com/",
+        "Cookie": cookie,
+    }
+    params = {
+        "device_platform": "webapp",
+        "aid": "6383",
+        "channel": "channel_pc_web",
+        "scene": "aweme_pc_follow_top",
+        "update_version_code": "170400",
+        "pc_client_type": "1",
+        "pc_libra_divert": "Mac",
+        "version_code": "170400",
+        "version_name": "17.4.0",
+        "cookie_enabled": "true",
+    }
+    resp = requests.get(
+        "https://www.douyin.com/webcast/web/feed/follow/",
+        params=params,
+        headers=headers,
+        timeout=15,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("status_code") == 20003:
+        raise HTTPException(401, "Cookie 未登录或已失效，请更新 cookie.txt")
+    rows = (data.get("data") or {}).get("data") or []
+    items = []
+    for row in rows:
+        room = row.get("room") or {}
+        owner = room.get("owner") or {}
+        rid = row.get("web_rid")
+        if not rid:
+            continue
+        items.append({
+            "room_id": rid,
+            "nickname": owner.get("nickname"),
+            "title": room.get("title"),
+        })
+    return items
 
 
 def parse_room_input(raw: str) -> Optional[str]:
@@ -222,6 +269,15 @@ def _resolve_room(raw: str) -> tuple[str, dict]:
     return room_id, info
 
 
+@app.get("/api/following")
+def following():
+    try:
+        items = fetch_following()
+    except requests.RequestException as e:
+        raise HTTPException(502, f"请求抖音失败: {e}")
+    return {"items": items}
+
+
 @app.post("/api/monitor/start")
 def monitor_start(req: StartReq):
     room_id, info = _resolve_room(req.input)
@@ -322,6 +378,135 @@ def _safe_video_path(name: str) -> Path:
     return path
 
 
+def _parse_video_name(name: str) -> Optional[dict]:
+    """解析录制文件名，返回分组/排序所需字段；无法识别返回 None。
+
+    文件名格式：YYYYMMDD_HHMMSS_主播昵称_房间号[.flv|.mp4]，续片段追加 _pN。
+    """
+    stem = name
+    ext = ""
+    for e in VIDEO_EXTS:
+        if stem.lower().endswith(e):
+            ext = e.lower().lstrip(".")
+            stem = stem[: -len(e)]
+            break
+    if not ext:
+        return None
+    if stem.endswith("_merged"):
+        stem = stem[: -len("_merged")]
+    part = 1
+    m = re.search(r"_p(\d+)$", stem)
+    if m:
+        part = int(m.group(1))
+        stem = stem[: m.start()]
+    parts = stem.split("_")
+    if len(parts) < 3:
+        return None
+    date, time_s, room_id = parts[0], parts[1], parts[-1]
+    nickname = "_".join(parts[2:-1])
+    if not re.fullmatch(r"\d{8}", date) or not re.fullmatch(r"\d{6}", time_s):
+        return None
+    return {
+        "date": date,
+        "time": time_s,
+        "room_id": room_id,
+        "nickname": nickname,
+        "part": part,
+        "ext": ext,
+    }
+
+
+def _run_ffmpeg(cmd: list):
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip()[:300])
+
+
+def _merge_files(ffmpeg: str, files: list, out_path: Path):
+    """把多个 FLV/MP4 片段（H.264）合并成单个 MP4。失败抛 RuntimeError。"""
+    ts_files = []
+    list_file = out_path.with_name("." + out_path.stem + "_list.txt")
+    try:
+        for i, f in enumerate(files, 1):
+            ts = out_path.with_name(f".{out_path.stem}_{i}.ts")
+            _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                         "-fflags", "+genpts", "-i", str(f),
+                         "-c", "copy", "-bsf:v", "h264_mp4toannexb",
+                         "-f", "mpegts", str(ts)])
+            ts_files.append(ts)
+        lines = "".join(
+            "file '" + str(t).replace("\\", "/").replace("'", "'\\''") + "'\n"
+            for t in ts_files
+        )
+        list_file.write_text(lines, encoding="utf-8")
+        _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                     "-f", "concat", "-safe", "0", "-i", str(list_file),
+                     "-c", "copy", "-movflags", "+faststart", str(out_path)])
+    finally:
+        for ts in ts_files:
+            try:
+                ts.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            list_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+@app.post("/api/videos/merge")
+def merge_videos():
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise HTTPException(500, "未检测到 ffmpeg，无法合并。请安装 ffmpeg 并加入 PATH")
+
+    entries = []
+    for p in RECORD_DIR.glob("*"):
+        if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
+            continue
+        if "_merged" in p.stem:
+            continue
+        info = _parse_video_name(p.name)
+        if info:
+            entries.append((info, p))
+
+    groups = {}
+    for info, p in entries:
+        groups.setdefault((info["date"], info["room_id"]), []).append((info, p))
+
+    merged = []
+    errors = []
+    for (date, room_id), group in groups.items():
+        mp4s = [e for e in group if e[0]["ext"] == "mp4"]
+        flvs = [e for e in group if e[0]["ext"] == "flv"]
+        if len(mp4s) >= 2:
+            targets = mp4s
+        elif len(flvs) >= 2:
+            targets = flvs
+        else:
+            continue
+        targets.sort(key=lambda e: (e[0]["time"], e[0]["part"]))
+        files = [e[1] for e in targets]
+        base = targets[0][0]
+        out_name = f"{base['date']}_{base['nickname']}_{base['room_id']}_merged.mp4"
+        out_path = RECORD_DIR / out_name
+        try:
+            _merge_files(ffmpeg, files, out_path)
+        except Exception as e:  # noqa: BLE001
+            errors.append({"name": out_name, "error": str(e)})
+            continue
+        removed = []
+        for info, p in group:
+            try:
+                p.unlink(missing_ok=True)
+                removed.append(p.name)
+            except OSError:
+                pass
+        merged.append({"out": out_name, "removed": removed, "count": len(files)})
+
+    return {"merged": merged, "errors": errors}
+
+
 @app.get("/api/videos")
 def list_videos():
     items = []
@@ -329,11 +514,13 @@ def list_videos():
         if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
             continue
         st = p.stat()
+        info = _parse_video_name(p.name) or {}
         items.append({
             "name": p.name,
             "size": _format_size(st.st_size),
             "mtime": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
             "ext": p.suffix.lower().lstrip("."),
+            "nickname": info.get("nickname") or "未知主播",
         })
     items.sort(key=lambda x: x["mtime"], reverse=True)
     return {"items": items}
