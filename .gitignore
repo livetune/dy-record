@@ -1,6 +1,8 @@
 # 敏感信息 / 本地数据（不提交）
 cookie.txt
 monitor.txt
+history.json
+.deps_ok
 
 # 录播产物
 records/

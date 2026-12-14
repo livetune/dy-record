@@ -461,3 +461,91 @@ followingSelect.addEventListener("change", () => {
     showMsg("已选择主播，点击「开始录制」即可", "ok");
   }
 });
+
+// ---------- 录播历史 ----------
+const historyList = $("history-list");
+const historyClear = $("history-clear");
+
+function renderHistory(items) {
+  if (!items || !items.length) {
+    historyList.innerHTML = '<div class="empty">暂无录播记录</div>';
+    return;
+  }
+  historyList.innerHTML = items.map((it) => {
+    const nick = it.nickname || "未知主播";
+    const rid = it.room_id || "";
+    const time = (it.last_recorded_at || "").replace("T", " ");
+    return `
+      <div class="task">
+        <div class="status-dot stopped"></div>
+        <div class="task-body">
+          <div class="task-title">${escapeHtml(nick)}</div>
+          <div class="task-meta">房间号 <span class="rid" title="点击复制">${escapeHtml(rid)}</span> · ${escapeHtml(time)}</div>
+        </div>
+        <button class="use" data-rid="${escapeHtml(rid)}">录制</button>
+        <button class="del" data-rid="${escapeHtml(rid)}">删除</button>
+      </div>`;
+  }).join("");
+  bindHistoryActions();
+}
+
+function bindHistoryActions() {
+  historyList.querySelectorAll("button.use").forEach((b) => {
+    b.addEventListener("click", () => {
+      input.value = b.dataset.rid;
+      input.focus();
+      showMsg("已填入房间号，点击「开始录制」即可", "ok");
+    });
+  });
+  historyList.querySelectorAll("button.del").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const rid = b.dataset.rid;
+      if (!confirm("确定删除这条录播记录吗？")) return;
+      b.disabled = true;
+      try {
+        const resp = await fetch("/api/history?room_id=" + encodeURIComponent(rid), { method: "DELETE" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      } catch (e) {
+        alert("删除失败：" + (e.message || e));
+      }
+      refreshHistory();
+    });
+  });
+  historyList.querySelectorAll(".rid").forEach((el) => {
+    el.addEventListener("click", () => {
+      const rid = el.textContent;
+      if (!rid) return;
+      navigator.clipboard.writeText(rid).then(
+        () => showMsg("房间号已复制", "ok"),
+        () => showMsg("复制失败", "error")
+      );
+    });
+  });
+}
+
+async function refreshHistory() {
+  try {
+    const resp = await fetch("/api/history");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    renderHistory(data.items || []);
+  } catch (e) {
+    console.error("加载录播历史失败:", e);
+    historyList.innerHTML = '<div class="empty">无法加载录播历史</div>';
+  }
+}
+
+historyClear.addEventListener("click", async () => {
+  if (!confirm("确定清空全部录播历史吗？")) return;
+  historyClear.disabled = true;
+  try {
+    const resp = await fetch("/api/history", { method: "DELETE" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  } catch (e) {
+    alert("清空失败：" + (e.message || e));
+  }
+  historyClear.disabled = false;
+  refreshHistory();
+});
+
+refreshHistory();

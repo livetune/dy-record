@@ -91,6 +91,10 @@ button.del:hover { color: #ff6b81; border-color: #ff6b81; }
 .video-group-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
 .video-group-title .count { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
 .task-file-name { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: break-all; }
+button.use { background: var(--accent); color: #fff; padding: 6px 14px; font-size: 13px; flex-shrink: 0; margin-top: 2px; }
+button.use:hover { opacity: .88; }
+.task-meta .rid { color: var(--green); cursor: pointer; word-break: break-all; }
+.task-meta .rid:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -143,6 +147,14 @@ button.del:hover { color: #ff6b81; border-color: #ff6b81; }
   <div class="card">
     <h2>录制任务</h2>
     <div id="task-list"><div class="empty">暂无录制任务</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>录播历史</h2>
+      <button type="button" id="history-clear">清空</button>
+    </div>
+    <div id="history-list"><div class="empty">暂无录播记录</div></div>
   </div>
 
   <div class="card">

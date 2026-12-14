@@ -21,6 +21,7 @@ from monitor import Monitor
 
 BASE_DIR = Path(__file__).parent
 COOKIE_FILE = BASE_DIR / "cookie.txt"
+HISTORY_FILE = BASE_DIR / "history.json"
 
 app = FastAPI(title="dy-record 录制服务")
 
@@ -149,6 +150,28 @@ def parse_room_input(raw: str) -> Optional[str]:
     return None
 
 
+def expand_share_link(url: str) -> Optional[str]:
+    """展开抖音分享短链（v.douyin.com/xxx），返回房间号（优先长号 web_rid）。"""
+    try:
+        resp = requests.get(
+            url, headers={"User-Agent": UA}, allow_redirects=True, timeout=15
+        )
+    except requests.RequestException:
+        return None
+    final = resp.url
+    # 直播分享常重定向到 https://webcast.amemv.com/douyin/webcast/reflow/{web_rid}?...
+    m = re.search(r"/reflow/(\d+)", final)
+    if m:
+        return m.group(1)
+    m = re.search(r"live\.douyin\.com/([A-Za-z0-9_-]+)", final)
+    if m:
+        return m.group(1)
+    m = re.search(r"[?&]live_web_rid=(\d+)", final)
+    if m:
+        return m.group(1)
+    return None
+
+
 # 清晰度优先级（抖音 flv_pull_url 的 key，实测映射）：
 # FULL_HD1 = 原画/超清 > HD1 = 高清 > SD1 = 标清 > SD2 = 流畅；ORIGION 保留作历史兼容
 RESOLUTIONS = ("FULL_HD1", "HD1", "ORIGION", "SD1", "SD2")
@@ -186,6 +209,51 @@ def parse_stream(data: dict) -> dict:
     }
 
 
+# ---------- 录播历史（记录录播过的主播及长房间号） ----------
+def _load_history() -> list:
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+    except (json.JSONDecodeError, OSError):
+        pass
+    return []
+
+
+def _save_history(items: list) -> None:
+    HISTORY_FILE.write_text(
+        json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _record_host(nickname: Optional[str], room_id: Optional[str]) -> None:
+    """记录/更新一个录播过的主播，优先保留更长的房间号（web_rid）。"""
+    nickname = (nickname or "").strip()
+    room_id = (room_id or "").strip()
+    if not nickname or not room_id:
+        return
+    items = _load_history()
+    now = datetime.now().isoformat(timespec="seconds")
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if it.get("nickname") == nickname or it.get("room_id") == room_id:
+            it["nickname"] = nickname
+            if len(room_id) > len(it.get("room_id") or ""):
+                it["room_id"] = room_id
+            it["last_recorded_at"] = now
+            _save_history(items)
+            return
+    items.insert(0, {
+        "nickname": nickname,
+        "room_id": room_id,
+        "last_recorded_at": now,
+    })
+    _save_history(items)
+
+
 # ---------- 录制管理器（核心逻辑见 recorder.py） ----------
 def _reconnect_stream(room_id: str) -> str:
     """断线重连时重新取流；下播或取不到新流地址时抛 StreamUnavailable 停止录制。"""
@@ -220,7 +288,9 @@ def _monitor_start_record(info: dict) -> dict:
     flv_url = (info.get("flv") or [None])[0]
     if not flv_url:
         raise RuntimeError("未取到 FLV 流地址")
-    return recorder.start(info["room_id"], flv_url, info, convert="off")
+    task = recorder.start(info["room_id"], flv_url, info, convert="off")
+    _record_host(info.get("nickname"), info.get("room_id"))
+    return task
 
 
 def _monitor_is_room_recording(room_id: str) -> bool:
@@ -256,7 +326,15 @@ def _monitor_view(t: dict) -> dict:
 
 def _resolve_room(raw: str) -> tuple[str, dict]:
     """解析房间号并取流，返回 (room_id, info)；失败抛 HTTPException。"""
-    room_id = parse_room_input(raw)
+    s = (raw or "").strip()
+    room_id = None
+    short = re.search(r"https?://v\.douyin\.com/[A-Za-z0-9_-]+/?", s)
+    if short:
+        room_id = expand_share_link(short.group(0))
+        if not room_id:
+            raise HTTPException(400, "短链解析失败，请确认链接有效或直接粘贴房间号")
+    else:
+        room_id = parse_room_input(s)
     if not room_id:
         raise HTTPException(400, "无法解析房间号，请粘贴直播间链接或房间号")
 
@@ -268,7 +346,7 @@ def _resolve_room(raw: str) -> tuple[str, dict]:
     info = parse_stream(data)
     if not info:
         snippet = json.dumps(data, ensure_ascii=False)[:600]
-        raise HTTPException(502, f"未解析到直播间信息，原始返回: {snippet}")
+        raise HTTPException(502, f"未解析到直播间信息（房间号 {room_id}），原始返回: {snippet}")
     return room_id, info
 
 
@@ -279,6 +357,21 @@ def following():
     except requests.RequestException as e:
         raise HTTPException(502, f"请求抖音失败: {e}")
     return {"items": items}
+
+
+@app.get("/api/history")
+def history_list():
+    return {"items": _load_history()}
+
+
+@app.delete("/api/history")
+def history_delete(room_id: str = ""):
+    if not room_id:
+        _save_history([])
+        return {"ok": True}
+    items = [it for it in _load_history() if it.get("room_id") != room_id]
+    _save_history(items)
+    return {"ok": True}
 
 
 @app.post("/api/monitor/start")
@@ -351,6 +444,7 @@ def record_start(req: StartReq):
 
     convert = req.convert if req.convert in ("off", "mp4", "h265") else "off"
     task = recorder.start(room_id, flv_url, info, convert)
+    _record_host(info.get("nickname"), info.get("room_id"))
     return _task_view(task)
 
 
