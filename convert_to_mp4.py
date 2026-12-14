@@ -1,5 +1,6 @@
 """
 批量把 records/ 下的 .flv 无损转封装为 .mp4，并修复抖音直播流时间戳导致的时长异常。
+转换成功后自动删除源 .flv 文件。
 
 用法：
     python convert_to_mp4.py            # 跳过已存在的同名 .mp4
@@ -50,7 +51,8 @@ def main() -> int:
             continue
         try:
             convert_one(ffmpeg, flv, dst)
-            print(f"[完成] {flv.name} -> {dst.name}")
+            flv.unlink(missing_ok=True)
+            print(f"[完成] {flv.name} -> {dst.name}（源文件已删除）")
             done += 1
         except Exception as e:  # noqa: BLE001
             print(f"[失败] {flv.name}: {e}", file=sys.stderr)
