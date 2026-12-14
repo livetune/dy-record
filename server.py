@@ -384,7 +384,9 @@ def _safe_video_path(name: str) -> Path:
 def _parse_video_name(name: str) -> Optional[dict]:
     """解析录制文件名，返回分组/排序所需字段；无法识别返回 None。
 
-    文件名格式：YYYYMMDD_HHMMSS_主播昵称_房间号[.flv|.mp4]，续片段追加 _pN。
+    文件名格式：YYYYMMDD_HHMMSS_主播昵称_房间号[.flv|.mp4]，续片段追加 _pN；
+    合并文件：YYYYMMDD_HHMMSS_主播昵称_房间号_merged.mp4
+    （兼容旧版无时间段的 YYYYMMDD_主播昵称_房间号_merged.mp4）。
     """
     stem = name
     ext = ""
@@ -395,7 +397,8 @@ def _parse_video_name(name: str) -> Optional[dict]:
             break
     if not ext:
         return None
-    if stem.endswith("_merged"):
+    merged = stem.endswith("_merged")
+    if merged:
         stem = stem[: -len("_merged")]
     part = 1
     m = re.search(r"_p(\d+)$", stem)
@@ -405,10 +408,21 @@ def _parse_video_name(name: str) -> Optional[dict]:
     parts = stem.split("_")
     if len(parts) < 3:
         return None
-    date, time_s, room_id = parts[0], parts[1], parts[-1]
-    nickname = "_".join(parts[2:-1])
-    if not re.fullmatch(r"\d{8}", date) or not re.fullmatch(r"\d{6}", time_s):
+    date = parts[0]
+    if not re.fullmatch(r"\d{8}", date):
         return None
+    room_id = parts[-1]
+    if merged and len(parts) == 3:
+        # 旧版合并文件无时间段：date_nickname_roomid_merged
+        time_s = ""
+        nickname = parts[1]
+    else:
+        if len(parts) < 4:
+            return None
+        time_s = parts[1]
+        if not re.fullmatch(r"\d{6}", time_s):
+            return None
+        nickname = "_".join(parts[2:-1])
     return {
         "date": date,
         "time": time_s,
@@ -491,7 +505,7 @@ def merge_videos():
         targets.sort(key=lambda e: (e[0]["time"], e[0]["part"]))
         files = [e[1] for e in targets]
         base = targets[0][0]
-        out_name = f"{base['date']}_{base['nickname']}_{base['room_id']}_merged.mp4"
+        out_name = f"{base['date']}_{base['time']}_{base['nickname']}_{base['room_id']}_merged.mp4"
         out_path = RECORD_DIR / out_name
         try:
             _merge_files(ffmpeg, files, out_path)
@@ -544,29 +558,34 @@ def delete_video(name: str):
 
 
 # 前端资源（只暴露录制页，避免 cookie.txt / server.py 被静态托管泄露）
+def _static(path: Path) -> FileResponse:
+    """返回前端静态文件，禁用浏览器缓存（改动后刷新即生效）。"""
+    return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/")
 def index():
-    return FileResponse(BASE_DIR / "record.html")
+    return _static(BASE_DIR / "record.html")
 
 
 @app.get("/record")
 def record_page():
-    return FileResponse(BASE_DIR / "record.html")
+    return _static(BASE_DIR / "record.html")
 
 
 @app.get("/record.js")
 def record_js():
-    return FileResponse(BASE_DIR / "record.js")
+    return _static(BASE_DIR / "record.js")
 
 
 @app.get("/player")
 def player_page():
-    return FileResponse(BASE_DIR / "player.html")
+    return _static(BASE_DIR / "player.html")
 
 
 @app.get("/player.js")
 def player_js():
-    return FileResponse(BASE_DIR / "player.js")
+    return _static(BASE_DIR / "player.js")
 
 
 if __name__ == "__main__":
