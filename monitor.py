@@ -19,7 +19,7 @@ class Monitor:
     def __init__(
         self,
         check_room: Callable[[str], dict],
-        start_record: Callable[[dict], dict],
+        start_record: Callable[[str, dict], dict],
         is_room_recording: Callable[[str], bool],
         monitor_file: Optional[Path] = None,
         parse_room: Optional[Callable[[str], Optional[str]]] = None,
@@ -155,15 +155,14 @@ class Monitor:
             return
 
         # 回调（recorder.list / recorder.start）放锁外，避免 monitor 锁嵌套 recorder 锁。
-        # 录制任务存的是抖音返回的实际 room_id（info["room_id"]），而监控清单里可能是短链/别名，
-        # 判断"是否已在录"必须以实际 room_id 为准，否则每次轮询都会误判未在录而重复启动录制。
-        actual_room_id = info.get("room_id") or room_id
-        if self._is_room_recording(actual_room_id):
+        # 录制任务与监控清单都用可取的房间短号（room_id），判断"是否已在录"以短号为准，
+        # 否则每次轮询都会误判未在录而重复启动录制。
+        if self._is_room_recording(room_id):
             with self._lock:
                 t["status"] = "recording"
             return
         try:
-            task = self._start_record(info)
+            task = self._start_record(room_id, info)
             with self._lock:
                 t["current_task_id"] = task["id"]
                 t["record_count"] += 1

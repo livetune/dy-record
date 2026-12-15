@@ -222,7 +222,7 @@ class Recorder:
             threading.Thread(target=self._repair_flv, args=(task_id,), daemon=True).start()
 
     def _convert(self, task_id: str):
-        """录制结束后，用 ffmpeg 把各片段转成 MP4（off 则跳过）。"""
+        """录制结束后，用 ffmpeg 把各片段转成 MP4（off 则跳过）；成功后删除源 FLV。"""
         task = self._tasks[task_id]
         preset = task.get("convert") or "off"
         if preset == "off":
@@ -246,6 +246,10 @@ class Recorder:
                 converted.append(dst)
             task["converted"] = converted
             task["conv_status"] = "done"
+            # 转码成功，删除源 FLV 片段，只保留 MP4
+            for src in task["parts"]:
+                self._unlink_quiet(Path(src))
+            task["parts"] = []
         except Exception as e:  # noqa: BLE001
             task["conv_status"] = "failed"
             task["conv_error"] = str(e)

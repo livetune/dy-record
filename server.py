@@ -139,9 +139,6 @@ def parse_room_input(raw: str) -> Optional[str]:
     m = re.search(r"live\.douyin\.com/([A-Za-z0-9_-]+)", s)
     if m:
         return m.group(1)
-    m = re.search(r"[?&]live_web_rid=(\d+)", s)
-    if m:
-        return m.group(1)
     if re.fullmatch(r"[A-Za-z0-9_-]+", s):
         return s
     m = re.search(r"/([A-Za-z0-9_-]+)/?(\?.*)?$", s)
@@ -151,24 +148,22 @@ def parse_room_input(raw: str) -> Optional[str]:
 
 
 def expand_share_link(url: str) -> Optional[str]:
-    """展开抖音分享短链（v.douyin.com/xxx），返回房间号（优先长号 web_rid）。"""
+    """展开抖音分享短链（v.douyin.com/xxx），返回直播间短号（live.douyin.com/xxxx 的 xxxx）。
+
+    只有短号才能取流/播放；reflow 和 live_web_rid 里的数字 web_rid 不能播放，不使用。
+    短号常出现在中间重定向，最终页往往落到 webcast.amemv.com 的 reflow 页，
+    因此遍历整条重定向链，只匹配 live.douyin.com/xxxx。
+    """
     try:
         resp = requests.get(
             url, headers={"User-Agent": UA}, allow_redirects=True, timeout=15
         )
     except requests.RequestException:
         return None
-    final = resp.url
-    # 直播分享常重定向到 https://webcast.amemv.com/douyin/webcast/reflow/{web_rid}?...
-    m = re.search(r"/reflow/(\d+)", final)
-    if m:
-        return m.group(1)
-    m = re.search(r"live\.douyin\.com/([A-Za-z0-9_-]+)", final)
-    if m:
-        return m.group(1)
-    m = re.search(r"[?&]live_web_rid=(\d+)", final)
-    if m:
-        return m.group(1)
+    for u in [r.url for r in resp.history] + [resp.url]:
+        m = re.search(r"live\.douyin\.com/([A-Za-z0-9_-]+)", u)
+        if m:
+            return m.group(1)
     return None
 
 
@@ -229,7 +224,7 @@ def _save_history(items: list) -> None:
 
 
 def _record_host(nickname: Optional[str], room_id: Optional[str]) -> None:
-    """记录/更新一个录播过的主播，优先保留更长的房间号（web_rid）。"""
+    """记录/更新一个录播过的主播，优先保留较短的可取流房间短号（非 web_rid）。"""
     nickname = (nickname or "").strip()
     room_id = (room_id or "").strip()
     if not nickname or not room_id:
@@ -241,7 +236,7 @@ def _record_host(nickname: Optional[str], room_id: Optional[str]) -> None:
             continue
         if it.get("nickname") == nickname or it.get("room_id") == room_id:
             it["nickname"] = nickname
-            if len(room_id) > len(it.get("room_id") or ""):
+            if len(room_id) < len(it.get("room_id") or ""):
                 it["room_id"] = room_id
             it["last_recorded_at"] = now
             _save_history(items)
@@ -284,12 +279,12 @@ def _monitor_check_room(room_id: str) -> dict:
     return parse_stream(fetch_room(room_id))
 
 
-def _monitor_start_record(info: dict) -> dict:
+def _monitor_start_record(room_id: str, info: dict) -> dict:
     flv_url = (info.get("flv") or [None])[0]
     if not flv_url:
         raise RuntimeError("未取到 FLV 流地址")
-    task = recorder.start(info["room_id"], flv_url, info, convert="off")
-    _record_host(info.get("nickname"), info.get("room_id"))
+    task = recorder.start(room_id, flv_url, info, convert="off")
+    _record_host(info.get("nickname"), room_id)
     return task
 
 
@@ -444,7 +439,7 @@ def record_start(req: StartReq):
 
     convert = req.convert if req.convert in ("off", "mp4", "h265") else "off"
     task = recorder.start(room_id, flv_url, info, convert)
-    _record_host(info.get("nickname"), info.get("room_id"))
+    _record_host(info.get("nickname"), room_id)
     return _task_view(task)
 
 
